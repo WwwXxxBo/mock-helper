@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>规则管理 · Mock Helper</title>
+    <link rel="icon" href="/icon.svg" />
+  </head>
+  <body class="options">
+    <main class="workspace">
+      <header class="masthead workspace-header">
+        <div class="brand-icon" aria-hidden="true">M<span>.</span></div>
+        <div class="brand"><span class="eyebrow">MOCK HELPER</span><h1>接口规则</h1></div>
+        <span class="local-label">仅存储在本机</span>
+      </header>
+      <p class="workspace-intro">为每个开发站点配置可复用的 JSON 响应。规则保存后，回到业务页面，通过扩展图标为当前标签页开启 Mock。</p>
+      <section class="workspace-panel" aria-labelledby="workspace-heading">
+        <div class="section-heading">
+          <div><h2 id="workspace-heading">规则列表 <span id="rule-count" class="count">0</span></h2><p class="hint">同一站点中，相同方法与路径只能配置一条规则。</p></div>
+          <button class="button primary" id="add-rule" type="button">＋ 新建规则</button>
+        </div>
+        <label class="filter">开发站点 <select id="origin-filter"><option value="">全部站点</option></select></label>
+        <p class="feedback" id="options-error" role="alert" hidden></p>
+        <div id="rules" class="rule-list"></div>
+      </section>
+    </main>
+    <dialog id="editor-dialog" aria-labelledby="editor-title">
+      <div class="dialog-heading"><div><span class="eyebrow">MOCK RESPONSE</span><h2 id="editor-title">新建规则</h2></div><button type="button" class="button close-button" id="close-editor" aria-label="关闭编辑器">×</button></div>
+      <div id="rule-editor"></div>
+    </dialog>
+    <script type="module" src="/src/options.ts"></script>
+  </body>
+</html>

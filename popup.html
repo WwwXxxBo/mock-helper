@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mock Helper</title>
+    <link rel="icon" href="/icon.svg" />
+  </head>
+  <body class="popup">
+    <main class="popup-shell">
+      <header class="masthead">
+        <div class="brand-icon" aria-hidden="true">M<span>.</span></div>
+        <div class="brand"><h1>Mock Helper</h1><p>接口还没就绪，页面先跑起来</p></div>
+        <a class="text-link" href="options.html" id="manage" target="_blank" rel="noopener">规则管理 ↗</a>
+      </header>
+
+      <section class="session-panel" aria-label="当前标签页">
+        <div class="session-top">
+          <div>
+            <span class="eyebrow">当前标签页</span>
+            <div id="site" class="site">正在读取站点…</div>
+          </div>
+          <span class="status" id="status" role="status">载入中</span>
+        </div>
+        <p class="hint" id="session-help">Mock 只作用于你手动启用的标签页。</p>
+        <button class="button primary full" id="session-toggle" type="button" disabled>在当前标签页启用</button>
+      </section>
+      <p id="popup-error" class="feedback" role="alert" hidden></p>
+
+      <section id="site-rules" aria-labelledby="rules-heading" hidden>
+        <div class="section-heading">
+          <div><h2 id="rules-heading">站点规则 <span id="rule-count" class="count">0</span></h2><p class="hint">按方法与路径精确匹配，忽略查询参数。</p></div>
+          <button class="button secondary" id="add-rule" type="button">＋ 新建</button>
+        </div>
+        <div id="quick-editor" class="editor-card" hidden></div>
+        <div id="rules" class="rule-list"></div>
+      </section>
+    </main>
+    <script type="module" src="/src/popup.ts"></script>
+  </body>
+</html>
