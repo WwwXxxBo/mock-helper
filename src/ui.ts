@@ -47,6 +47,8 @@ export function renderRules(container: HTMLElement, rules: Rule[], config: {
     endpoint.append(text('span', rule.method, 'method'), text('code', rule.path));
     details.append(endpoint);
     if (config.includeOrigin) details.append(text('div', rule.origin, 'rule-origin'));
+    const condition = rule.payload ? `Payload：${JSON.stringify(rule.payload)}` : '默认规则 · 不限制请求体';
+    details.append(text('div', condition, 'rule-origin'));
 
     const meta = text('div', '', 'rule-meta');
     const httpStatus = text('span', `HTTP ${rule.status}`, 'code-badge');
@@ -66,7 +68,7 @@ export function renderRules(container: HTMLElement, rules: Rule[], config: {
     toggle.type = 'checkbox';
     toggle.className = 'switch';
     toggle.checked = rule.enabled;
-    toggle.setAttribute('aria-label', `启用规则 ${rule.method} ${rule.path}`);
+    toggle.setAttribute('aria-label', `启用规则 ${rule.method} ${rule.path} · ${condition}`);
     toggle.addEventListener('change', async () => {
       toggle.disabled = true;
       config.error();
@@ -125,6 +127,10 @@ export function createEditor(container: HTMLElement, config: {
         <label>方法 <select name="method">${METHODS.map((method) => `<option>${method}</option>`).join('')}</select></label>
         <label>接口路径 <input name="path" placeholder="/api/items" spellcheck="false" required /></label>
       </div>
+      <label>请求体匹配（JSON，可选）
+        <textarea name="payload" rows="2" spellcheck="false" placeholder='{"type": 2}'></textarea>
+      </label>
+      <p class="hint">只比较填写的顶层字段；留空作为默认规则。</p>
       <div class="response-fields">
         <label>HTTP 状态码 <input name="status" type="number" min="200" max="599" required /></label>
         <label>延迟（毫秒） <input name="delay" type="number" min="0" max="${MAX_DELAY_MS}" required /></label>
@@ -146,6 +152,7 @@ export function createEditor(container: HTMLElement, config: {
   const origin = form.elements.namedItem('origin') as HTMLInputElement;
   const method = form.elements.namedItem('method') as HTMLSelectElement;
   const path = form.elements.namedItem('path') as HTMLInputElement;
+  const payload = form.elements.namedItem('payload') as HTMLTextAreaElement;
   const status = form.elements.namedItem('status') as HTMLInputElement;
   const delay = form.elements.namedItem('delay') as HTMLInputElement;
   const body = form.elements.namedItem('body') as HTMLTextAreaElement;
@@ -163,6 +170,7 @@ export function createEditor(container: HTMLElement, config: {
   }
   method.value = rule?.method ?? 'GET';
   path.value = rule?.path ?? '';
+  payload.value = rule?.payload ? JSON.stringify(rule.payload, null, 2) : '';
   status.value = String(rule?.status ?? 200);
   delay.value = String(rule?.delayMs ?? 0);
   body.value = rule?.body ?? '{\n  "items": []\n}';
@@ -196,7 +204,7 @@ export function createEditor(container: HTMLElement, config: {
       await send({
         type: 'rule:save', id: rule?.id,
         input: { origin: origin.value, method: method.value as RuleInput['method'], path: path.value,
-          status: status.valueAsNumber, delayMs: delay.valueAsNumber, body: body.value, enabled: enabled.checked },
+          payload: payload.value, status: status.valueAsNumber, delayMs: delay.valueAsNumber, body: body.value, enabled: enabled.checked },
       });
       config.done();
     } catch (error) {

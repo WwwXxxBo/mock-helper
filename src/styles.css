@@ -111,7 +111,7 @@ dialog::backdrop { background: rgb(22 30 54 / .55); }
 .dialog-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
 .dialog-heading h2 { font-size: 19px; }
 .close-button { font-size: 19px; line-height: 1; background: var(--soft-accent); color: var(--accent); }
-.options .rule-form textarea { min-height: 180px; }
+.options .rule-form textarea[name="body"] { min-height: 180px; }
 @media (max-width: 440px) {
   .workspace { padding-top: 24px; }
   .options .rule-card { flex-wrap: wrap; }

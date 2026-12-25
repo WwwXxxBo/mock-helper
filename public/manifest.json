@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Mock Helper",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAq2rAee0SJHaVdrsaQG3+JbBggyA1QJHHs3lsbddFKzNLReH830PGSjvgkv7v2e9GjeuLT43xngqwJzDBY8YgR1rONhfscPBNcz3MZTT4bwKdzaNWg6BoRVTOXMf9OkLRswpI0Jvh8eumPdN+mzebsSr48jZIwTLciy7C/+ChJooBJbtLhsSnzEDoI/gsP1u8cN1ujNBNCwHwY3O3GKWB5KquuP0m4GDdRZLdU23XO+5bN4tMoFFrYYBGHLAc6tk4gRLUCWrszbtx763cSPQSVG0Fd3BJ7a96y/qIrcCjUCCw+KqJ3Cb0AARqGjVPqOfNejCcIIjyNtfZY4iXkDTW+wIDAQAB",
   "description": "按标签页 Mock 同源接口，让前端开发不必等待后端。",
   "minimum_chrome_version": "126",

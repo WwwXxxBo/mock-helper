@@ -10,13 +10,14 @@ test('两类 CDP 请求事件倒序到达时，仍校验来源后才返回 Mock'
   const origin = 'http://localhost:8417';
   const url = `${origin}/api/items?page=2`;
   const rule = { id: 'items', origin, method: 'GET', path: '/api/items', enabled: true, status: 200, delayMs: 0, body: '{"code":0}' };
+  const payloadRule = { ...rule, id: 'typed-items', method: 'POST', payload: { type: 2 } };
   const listeners = {};
   const commands = [];
   const missingReleased = Promise.withResolvers();
   const noop = () => {};
   t.after(() => { delete globalThis.chrome; });
   globalThis.chrome = {
-    storage: { local: { get: async () => ({ rules: [rule] }) }, session: { remove: async () => {} } },
+    storage: { local: { get: async () => ({ rules: [rule, payloadRule] }) }, session: { remove: async () => {} } },
     debugger: {
       attach: async () => {},
       onDetach: { addListener: noop },
@@ -25,6 +26,7 @@ test('两类 CDP 请求事件倒序到达时，仍校验来源后才返回 Mock'
         commands.push({ method, requestId: params?.requestId });
         if (method === 'Fetch.continueRequest' && params.requestId === 'fetch-missing') missingReleased.resolve();
         if (method === 'Fetch.fulfillRequest' && params.requestId === 'fetch-response-failed') throw new Error('Response rejected');
+        if (method === 'Network.getRequestPostData') return { postData: '{"type":2,"poiId":10009}' };
         if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', url: origin } } };
       },
     },
@@ -40,9 +42,9 @@ test('两类 CDP 请求事件倒序到达时，仍校验来源后才返回 Mock'
   const session = (type) => new Promise((resolve) => listeners.message({ type, tabId: 1, origin }, {}, resolve));
   const emit = (method, params) => listeners.event({ tabId: 1 }, method, params);
   const request = { url, method: 'GET' };
-  const pause = (id) => emit('Fetch.requestPaused', { requestId: `fetch-${id}`, networkId: id, frameId: 'main', request });
-  const observe = (id, loaderId, type = 'XHR') => emit('Network.requestWillBeSent', {
-    requestId: id, frameId: 'main', documentURL: origin, loaderId, type, request,
+  const pause = (id, data = request) => emit('Fetch.requestPaused', { requestId: `fetch-${id}`, networkId: id, frameId: 'main', request: data });
+  const observe = (id, loaderId, type = 'XHR', data = request) => emit('Network.requestWillBeSent', {
+    requestId: id, frameId: 'main', documentURL: origin, loaderId, type, request: data,
   });
 
   assert.equal((await session('session:start')).status.phase, 'on');
@@ -75,6 +77,19 @@ test('两类 CDP 请求事件倒序到达时，仍校验来源后才返回 Mock'
   assert.equal(failed.status.diagnostics.items.result, 'response-failed');
   assert.equal(failed.status.hits.items.count, 1);
   assert.deepEqual(commands.at(-1), { method: 'Fetch.continueRequest', requestId: 'fetch-response-failed' });
+
+  const post = { url, method: 'POST', hasPostData: true };
+  pause('payload', post);
+  observe('payload', 'document', 'XHR', post);
+  assert.equal((await session('session:get')).status.hits['typed-items'].count, 1);
+  assert.deepEqual(commands.slice(-2), [
+    { method: 'Network.getRequestPostData', requestId: 'payload' },
+    { method: 'Fetch.fulfillRequest', requestId: 'fetch-payload' },
+  ]);
+
+  pause('payload-other-hop', post);
+  observe('payload-other-hop', 'document', 'XHR', { ...post, url: `${origin}/api/other`, postData: '{"type":2}' });
+  assert.deepEqual(commands.at(-1), { method: 'Fetch.continueRequest', requestId: 'fetch-payload-other-hop' });
 });
 
 async function startSite(t) {
@@ -108,10 +123,10 @@ async function startSite(t) {
   return { origin: `http://127.0.0.1:${server.address().port}`, requests: () => requests };
 }
 
-const fetchJson = (page, path, method = 'GET') => page.evaluate(async ({ path, method }) => {
-  const result = await fetch(path, { method, headers: { Accept: 'application/json', 'Content-Type': 'application/json' } });
+const fetchJson = (page, path, method = 'GET', payload) => page.evaluate(async ({ path, method, payload }) => {
+  const result = await fetch(path, { method, headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   return { status: result.status, body: await result.json() };
-}, { path, method });
+}, { path, method, payload });
 
 const xhr = (page, path) => page.evaluate((url) => new Promise((resolve, reject) => {
   const request = new XMLHttpRequest();
@@ -254,4 +269,58 @@ test('Chrome 扩展：创建与更新规则、标签页隔离、刷新、关闭�
   options.once('dialog', (dialog) => dialog.accept());
   await options.getByRole('button', { name: '删除' }).click();
   await options.getByText('暂无规则').waitFor();
+});
+
+test('Chrome 扩展：同一个 POST 接口按 Payload 返回不同 Mock，未匹配时可放行', { timeout: 45_000 }, async (t) => {
+  const context = await chromium.launchPersistentContext('', {
+    channel: 'chromium',
+    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+  });
+  t.after(() => context.close());
+  const site = await startSite(t);
+  const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+  const [app] = context.pages();
+  await app.goto(site.origin);
+  const options = await context.newPage();
+  await options.goto(new URL('/options.html', worker.url()).href);
+  const path = '/api/list';
+  const post = (payload, page = app) => fetchJson(page, path, 'POST', payload);
+  const real = { status: 404, body: { source: 'proxy', method: 'POST' } };
+
+  for (const [payload, variant, label] of [
+    ['', 'default', '默认规则 · 不限制请求体'],
+    ['{"type":1}', 'one', 'Payload：{"type":1}'],
+    ['{"type":2}', 'two', 'Payload：{"type":2}'],
+    ['{"type":2,"poiId":10009}', 'store', /^Payload：(?=.*"type":2)(?=.*"poiId":10009)/],
+  ]) {
+    await options.getByRole('button', { name: '新建' }).click();
+    await options.getByRole('textbox', { name: '开发站点' }).fill(site.origin);
+    await options.getByLabel('方法').selectOption('POST');
+    await options.getByLabel('接口路径').fill(path);
+    await options.getByLabel('请求体匹配').fill(payload);
+    await options.getByLabel('响应 JSON').fill(JSON.stringify({ variant }));
+    await options.getByRole('button', { name: '保存规则' }).click();
+    await options.getByText(label, { exact: true }).waitFor();
+  }
+
+  await app.bringToFront();
+  const tab = await options.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]);
+  const started = await options.evaluate(({ tabId, origin }) => chrome.runtime.sendMessage({ type: 'session:start', tabId, origin }), {
+    tabId: tab.id, origin: site.origin,
+  });
+  assert.equal(started.status?.phase, 'on', started.message);
+
+  const requestsBefore = site.requests();
+  assert.deepEqual(await Promise.all([
+    post({ type: 1 }), post({ type: 2, poiId: 10010 }), post({ type: 2, poiId: 10009 }), post({ type: '2' }),
+  ]), ['one', 'two', 'store', 'default'].map((variant) => ({ status: 200, body: { variant } })));
+  assert.equal(site.requests(), requestsBefore);
+
+  const otherTab = await context.newPage();
+  await otherTab.goto(site.origin);
+  assert.deepEqual(await post({ type: 2 }, otherTab), real);
+  await options.getByRole('checkbox', { name: /默认规则/ }).uncheck();
+  await options.getByRole('checkbox', { name: /默认规则/, checked: false }).waitFor();
+  assert.deepEqual(await post({ type: 3 }), real);
+  assert.equal(site.requests(), requestsBefore + 2);
 });

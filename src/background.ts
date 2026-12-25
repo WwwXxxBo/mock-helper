@@ -1,5 +1,5 @@
 import type { Reply, Request, RuleResult, SessionStatus, SessionUpdate } from './messages.ts';
-import { encodeBody, getOrigin, hasResponseBody, matchRule, readRules, RULES_KEY, saveRule, type Rule } from './rules.ts';
+import { encodeBody, findRules, getOrigin, hasResponseBody, matchRule, readRules, RULES_KEY, saveRule, type Rule } from './rules.ts';
 
 interface Session {
   tabId: number;
@@ -9,15 +9,23 @@ interface Session {
   attached: boolean;
   ready: Promise<void>;
   pending: Map<string, ReturnType<typeof setTimeout>>;
+  readingPayload: Set<string>;
   requestSources: Map<string, RequestSource>;
   expiredNetworkIds: Set<string>;
-  awaitingNetwork: Map<string, { requestId: string; rule: Rule; timer: ReturnType<typeof setTimeout> }>;
+  awaitingNetwork: Map<string, { paused: PausedRequest; timer: ReturnType<typeof setTimeout> }>;
   hits: SessionStatus['hits'];
   diagnostics: SessionStatus['diagnostics'];
 }
 
+interface RequestData {
+  url: string;
+  method: string;
+  hasPostData?: boolean;
+  postData?: string;
+}
+
 interface RequestSource {
-  ruleId: string;
+  request: RequestData;
   verified: boolean;
 }
 
@@ -25,7 +33,7 @@ interface PausedRequest extends Record<string, unknown> {
   requestId: string;
   frameId: string;
   networkId?: string;
-  request: { url: string; method: string };
+  request: RequestData;
 }
 
 interface PageRequest extends Record<string, unknown> {
@@ -34,7 +42,7 @@ interface PageRequest extends Record<string, unknown> {
   documentURL: string;
   loaderId: string;
   type?: string;
-  request: { url: string; method: string };
+  request: RequestData;
 }
 
 // Fetch and Network notifications can arrive in either order. Do not hold a request indefinitely.
@@ -122,7 +130,7 @@ async function startSession(tabId: number, origin: string): Promise<SessionStatu
 
   const session: Session = {
     tabId, origin, phase: 'starting', attached: false, hits: {}, diagnostics: {},
-    pending: new Map(), requestSources: new Map(), awaitingNetwork: new Map(), expiredNetworkIds: new Set(),
+    pending: new Map(), readingPayload: new Set(), requestSources: new Map(), awaitingNetwork: new Map(), expiredNetworkIds: new Set(),
     ready: Promise.resolve(),
   };
   sessions.set(tabId, session);
@@ -152,12 +160,14 @@ async function stopSession(session: Session): Promise<void> {
   if (sessions.get(tabId) !== session) return;
 
   const pending = [...session.pending];
-  for (const { requestId, timer } of session.awaitingNetwork.values()) pending.push([requestId, timer]);
+  for (const { paused, timer } of session.awaitingNetwork.values()) pending.push([paused.requestId, timer]);
   session.pending.clear();
   session.awaitingNetwork.clear();
   for (const [, timer] of pending) clearTimeout(timer);
+  const pausedIds = [...session.readingPayload, ...pending.map(([requestId]) => requestId)];
+  session.readingPayload.clear();
   if (session.attached) {
-    await Promise.allSettled(pending.map(([requestId]) => continueRequest(tabId, requestId)));
+    await Promise.allSettled(pausedIds.map((requestId) => continueRequest(tabId, requestId)));
     await chrome.debugger.sendCommand({ tabId }, 'Fetch.disable').catch(() => { /* May already be detached. */ });
     await chrome.debugger.detach({ tabId }).catch(() => { /* May already be detached. */ });
   }
@@ -206,9 +216,33 @@ function releaseRequest(tabId: number, requestId: string): void {
   void continueRequest(tabId, requestId).catch(() => { /* Request may have been canceled. */ });
 }
 
-function applyRule(session: Session, requestId: string, rule: Rule, source?: RequestSource): void {
-  if (source?.ruleId !== rule.id || !source.verified) {
-    recordResult(session, rule, source?.ruleId === rule.id ? 'unsupported-source' : 'uncorrelated');
+async function applyRule(session: Session, paused: PausedRequest, source?: RequestSource): Promise<void> {
+  const { requestId, networkId, request } = paused;
+  let candidates = findRules(rules, session.origin, request.url, request.method);
+  const sameRequest = source?.request.url === request.url && source.request.method === request.method;
+  let postData = request.postData ?? (sameRequest ? source.request.postData : undefined);
+  if (!sameRequest || !source.verified) {
+    const rule = matchRule(candidates, postData);
+    if (rule) recordResult(session, rule, sameRequest ? 'unsupported-source' : 'uncorrelated');
+    releaseRequest(session.tabId, requestId);
+    return;
+  }
+
+  if (networkId && postData === undefined && (request.hasPostData || source.request.hasPostData) && candidates.some((rule) => rule.payload)) {
+    session.readingPayload.add(requestId);
+    try {
+      const result = await chrome.debugger.sendCommand({ tabId: session.tabId }, 'Network.getRequestPostData', { requestId: networkId }) as { postData: string };
+      postData = result.postData;
+    } catch {
+      // If Chrome cannot supply the body, only the default rule can match.
+    } finally {
+      session.readingPayload.delete(requestId);
+    }
+    if (sessions.get(session.tabId) !== session || session.phase !== 'on') return;
+    candidates = findRules(rules, session.origin, request.url, request.method);
+  }
+  const rule = matchRule(candidates, postData);
+  if (!rule) {
     releaseRequest(session.tabId, requestId);
     return;
   }
@@ -232,19 +266,22 @@ chrome.debugger.onEvent.addListener(({ tabId }, method, params) => {
     const { requestId, frameId, documentURL, loaderId, type, request } = params as PageRequest;
     session.requestSources.delete(requestId);
     if (session.expiredNetworkIds.delete(requestId)) return;
-    const rule = matchRule(rules, session.origin, request.url, request.method);
+    const candidates = findRules(rules, session.origin, request.url, request.method);
     // Fetch.requestPaused alone can classify EventSource as XHR or use a Worker owner's frame ID.
     const verified = Boolean(loaderId) && session.frameId === frameId && (type === 'Fetch' || type === 'XHR') &&
       getOrigin(documentURL) === session.origin;
-    const source = rule && { ruleId: rule.id, verified };
+    const source = { request, verified };
     const waiting = session.awaitingNetwork.get(requestId);
     if (waiting) {
       clearTimeout(waiting.timer);
       session.awaitingNetwork.delete(requestId);
-      applyRule(session, waiting.requestId, rule?.id === waiting.rule.id ? rule : waiting.rule, source);
-    } else if (rule && source) {
+      void applyRule(session, waiting.paused, source);
+    } else if (candidates.length) {
       session.requestSources.set(requestId, source);
-      recordResult(session, rule, verified ? 'observed' : 'unsupported-source');
+      if (request.postData !== undefined || !candidates.some((rule) => rule.payload)) {
+        const rule = matchRule(candidates, request.postData);
+        if (rule) recordResult(session, rule, verified ? 'observed' : 'unsupported-source');
+      }
     }
     return;
   }
@@ -256,39 +293,37 @@ chrome.debugger.onEvent.addListener(({ tabId }, method, params) => {
     return;
   }
   if (method !== 'Fetch.requestPaused') return;
-  const { requestId, frameId, networkId, request } = params as PausedRequest;
+  const paused = params as PausedRequest;
+  const { requestId, frameId, networkId, request } = paused;
   const source = session && networkId ? session.requestSources.get(networkId) : undefined;
   // Network IDs are reused on redirects; consume the source even when this hop is not mocked.
   if (networkId) session?.requestSources.delete(networkId);
-  const rule = session?.phase === 'on' ? matchRule(rules, session.origin, request.url, request.method) : undefined;
-  if (!session || !rule) {
+  const candidates = session?.phase === 'on' ? findRules(rules, session.origin, request.url, request.method) : [];
+  if (!session || !candidates.length) {
     releaseRequest(tabId, requestId);
     return;
   }
   if (session.frameId !== frameId) {
-    recordResult(session, rule, 'unsupported-source');
+    const rule = matchRule(candidates, request.postData);
+    if (rule) recordResult(session, rule, 'unsupported-source');
     releaseRequest(tabId, requestId);
     return;
   }
-  if (!networkId) {
-    applyRule(session, requestId, rule);
-    return;
-  }
-  if (source) {
-    applyRule(session, requestId, rule, source);
+  if (!networkId || source) {
+    void applyRule(session, paused, source);
     return;
   }
   const previous = session.awaitingNetwork.get(networkId);
   if (previous) {
     clearTimeout(previous.timer);
-    applyRule(session, previous.requestId, previous.rule);
+    void applyRule(session, previous.paused);
   }
   const timer = setTimeout(() => {
     session.awaitingNetwork.delete(networkId);
     session.expiredNetworkIds.add(networkId);
-    applyRule(session, requestId, rule);
+    void applyRule(session, paused);
   }, NETWORK_EVENT_TIMEOUT_MS);
-  session.awaitingNetwork.set(networkId, { requestId, rule, timer });
+  session.awaitingNetwork.set(networkId, { paused, timer });
 });
 
 chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
